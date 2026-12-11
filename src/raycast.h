@@ -1,5 +1,6 @@
 #pragma once 
 #include "util.h"
+#include "ray_math.h"
 using namespace RE;
 namespace AssetDoctor
 {
@@ -112,31 +113,53 @@ namespace AssetDoctor
         }
         return nullptr;        
     }
-    static NiAVObject* CastMeshRayFromCamera(float rayDist, float *ret_rayDist, NiPoint3* hitPos)
+    enum class CameraHitKind
     {
-        auto havokWorldScale = RE::bhkWorld::GetWorldScale();
-        RE::bhkPickData pick_data;
+        NoHit,
+        Object,
+        Landscape,
+        Unknown
+    };
 
+    struct CameraRayHit
+    {
+        CameraHitKind kind{ CameraHitKind::NoHit };
+        RE::NiPoint3 position{};
+        float distance{};
+        RE::NiAVObject* object{};
+    };
 
-        auto* camera = Main::WorldRootCamera(); 
-        if (!camera) { return nullptr; }
-        RE::NiPoint3 rayOrigin = camera->world.translate;
-        RE::NiPoint3 rayDir = NiPoint3(camera->world.rotate.entry[0][0],
-                                       camera->world.rotate.entry[1][0],
-                                       camera->world.rotate.entry[2][0]);
-        MathUtil::Normalize(rayDir);
+    // Call from a game-thread task. PickObject conditionally acquires/releases
+    // the world read lock internally; do not wrap it in another world lock.
+    // The collidable and returned scene object are only valid for immediate use.
+    static CameraRayHit CastCameraRay(float rayDist)
+    {
+        CameraRayHit result{};
+        const auto havokWorldScale = RE::bhkWorld::GetWorldScale();
+        if (!std::isfinite(havokWorldScale) || havokWorldScale <= 0.0f) {
+            return result;
+        }
 
-        /*Setup ray*/
-        auto rayStart = rayOrigin * havokWorldScale; 
-        auto rayEnd = (rayOrigin + rayDir * rayDist) * havokWorldScale;
+        auto* camera = Main::WorldRootCamera();
+        if (!camera) { return result; }
+        const auto rayOrigin = camera->world.translate;
+        RayMath::Vec3 direction{ camera->world.rotate.entry[0][0], camera->world.rotate.entry[1][0], camera->world.rotate.entry[2][0] };
+        RayMath::Vec3 origin{ rayOrigin.x, rayOrigin.y, rayOrigin.z };
+        if (!RayMath::Normalize(direction) || !RayMath::IsValidRay(origin, direction, rayDist)) { return result; }
 
-        pick_data.rayInput.from = rayStart;
-        pick_data.rayInput.to = rayEnd;
+        const auto rayEndWorld = RayMath::Add(origin, RayMath::Scale(direction, rayDist));
+        const auto rayStart = RayMath::ToHavok(origin, havokWorldScale);
+        const auto rayEnd = RayMath::ToHavok(rayEndWorld, havokWorldScale);
+        if (!RayMath::IsFinite(rayEndWorld) || !RayMath::IsFinite(rayStart) || !RayMath::IsFinite(rayEnd)) { return result; }
+        RE::bhkPickData pick_data{};
+
+        pick_data.rayInput.from = RE::NiPoint3(rayStart.x, rayStart.y, rayStart.z);
+        pick_data.rayInput.to = RE::NiPoint3(rayEnd.x, rayEnd.y, rayEnd.z);
 
         /*Setup collision filter, ignoring the player and any actors*/
         RE::CFilter collisionFilterInfo{};
         auto* player = PlayerCharacter::GetSingleton();
-        if (!player || !player->Is3DLoaded()) { return nullptr; }
+        if (!player || !player->Is3DLoaded()) { return result; }
 
         player->GetCollisionFilterInfo(collisionFilterInfo);
         pick_data.rayInput.filterInfo.SetSystemGroup(collisionFilterInfo.GetSystemGroup());
@@ -144,34 +167,51 @@ namespace AssetDoctor
 
         /*Do*/
         auto* parentCell = player->GetParentCell();
-        if (!parentCell) { return nullptr; }
+        if (!parentCell) { return result; }
         auto* bhkWorld =  parentCell->GetbhkWorld();
-        if (!bhkWorld) { return nullptr; }
+        if (!bhkWorld) { return result; }
         
         bhkWorld->PickObject(pick_data);
-        // SKSE::log::info("Ray cast from x {} y {} z {} to x {} y {} z {}", rayStart.x, rayStart.y, rayStart.z, rayEnd.x, rayEnd.y, rayEnd.z);
-        if (pick_data.rayOutput.HasHit())
+        if (pick_data.rayOutput.HasHit() && RayMath::IsValidFraction(pick_data.rayOutput.hitFraction))
         {
+            const auto hitHavok = RayMath::Lerp(rayStart, rayEnd, pick_data.rayOutput.hitFraction);
+            const auto hitWorld = RayMath::ToWorld(hitHavok, havokWorldScale);
+            if (!RayMath::IsFinite(hitWorld)) { return result; }
+            result.position = RE::NiPoint3(hitWorld.x, hitWorld.y, hitWorld.z);
+            result.distance = rayDist * pick_data.rayOutput.hitFraction;
+            const auto* collidable = pick_data.rayOutput.rootCollidable;
+            if (!collidable) { result.kind = CameraHitKind::Unknown; return result; }
 
-            RE::NiPoint3 hitPos = rayStart + (rayDir - rayStart) * pick_data.rayOutput.hitFraction;
-            if (ret_rayDist)
-            {
-                *ret_rayDist = hitPos.GetDistance(rayStart);
-            }
+            if (!std::isfinite(result.distance)) { return result; }
 
-            auto collidable = pick_data.rayOutput.rootCollidable;
-            if (collidable)
-            {
-                
-                auto *obj = RE::TESHavokUtilities::FindCollidableObject(*collidable);
-                if (obj)
-                {
-                    
-
-                    return obj;
+            // This classification is verified only for Skyrim 1.7.104. On other
+            // runtimes, preserve the legacy engine object mapping and stay Unknown
+            // when FindCollidableObject cannot represent the nearest collision.
+            if (REL::Module::get().version() == SKSE::RUNTIME_SSE_1_7_104) {
+                // FindCollidableObject checks the upper collision filter bits for
+                // hkpCollidable::kTerrain (0x10000) before mapping terrain.
+                // A missing TESObjectREFR or scene object alone is not terrain.
+                if ((collidable->broadPhaseHandle.collisionFilterInfo.filter & RE::hkpCollidable::kBelongsTo) == RE::hkpCollidable::kTerrain) {
+                    result.kind = CameraHitKind::Landscape;
+                    return result;
                 }
             }
+            result.object = RE::TESHavokUtilities::FindCollidableObject(*collidable);
+            result.kind = result.object ? CameraHitKind::Object : CameraHitKind::Unknown;
         }
-        return nullptr;        
+        return result;
+    }
+
+    // Legacy object-only adapter. Outputs are deterministic even when the ray
+    // misses or hits landscape, whose useful hit data is available via CastCameraRay.
+    static NiAVObject* CastMeshRayFromCamera(float rayDist, float* ret_rayDist, NiPoint3* hitPos)
+    {
+        if (ret_rayDist) { *ret_rayDist = 0.0f; }
+        if (hitPos) { *hitPos = NiPoint3{}; }
+        const auto hit = CastCameraRay(rayDist);
+        if (hit.kind == CameraHitKind::NoHit) { return nullptr; }
+        if (ret_rayDist) { *ret_rayDist = hit.distance; }
+        if (hitPos) { *hitPos = hit.position; }
+        return hit.object;
     }    
 }
