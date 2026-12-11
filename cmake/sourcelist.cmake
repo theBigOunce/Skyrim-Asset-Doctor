@@ -4,4 +4,5 @@ set(sources ${sources}
     src/gui.cpp
     src/event.cpp
     src/validator.cpp
+    src/terrain.cpp
 )

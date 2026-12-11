@@ -8,4 +8,8 @@ set(headers ${headers}
     src/event.h
     src/validator.h
     src/raycast.h
+    src/ray_math.h
+    src/terrain.h
+    src/terrain_math.h
+    src/terrain_state.h
 )
