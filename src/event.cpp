@@ -76,7 +76,7 @@ RE::BSEventNotifyControl AssetDoctor::HotKeyHandler::ProcessEvent(RE::InputEvent
         }
         else if (key_code == cycle_terrain_layer_hot_key)
         {
-            Interface::CycleTerrainLayer();
+            Interface::ToggleTerrainCandidates();
         }
     }
     return cont;

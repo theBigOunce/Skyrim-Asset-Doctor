@@ -49,13 +49,45 @@ in the upper quadrant. At 4096, the index is adjusted back to 1. Positions
 outside the resolved cell bounds are not assigned a quadrant. The backend uses
 the hit cell's exterior coordinates and this verified mapping.
 
+The same helper's triangle selection block at RVA range `0x2AF1BF`–`0x2AF244`
+selects checkerboard triangles on a 17-by-17 vertex grid at 128-unit spacing.
+Even grid cells use the BL-to-TR diagonal: `xFraction <= yFraction` chooses
+BL/TL/TR, otherwise BL/BR/TR. Odd cells use the BR-to-TL diagonal:
+`xFraction + yFraction <= 1` chooses BL/BR/TL, otherwise BR/TL/TR. The
+barycentric coefficients follow the selected triangle's fractional grid
+coordinates. Exact 128-unit gridlines may use the
+preceding triangle, which produces the same interpolated value on the shared
+edge. Blend sampling uses actual floating hit coordinates: a fractional point
+such as 128.5 remains just inside the next triangle instead of being clamped to
+the previous vertex. A point outside the resolved quadrant cannot be sampled
+and falls back to the engine-selected diffuse path.
+
 The pinned `LoadedLandData` declarations place `defQuadTextures[4]` at `+0x4890`
-and `quadTextures[4][6]` at `+0x48B0`. The expanded snapshot lists a non-null
-default record first and then the non-null painted records in their source slot
-order, retaining each source slot index. These are candidate records associated
-with the quadrant. The list does not assert that every candidate contributes at
-the hit point, and it does not display percentages or infer weights from the
-signed-byte declaration.
+and `quadTextures[4][6]` at `+0x48B0`. Although six painted entries are
+allocated, the checked engine helper reads only the first five. It treats the
+bytes as unsigned and scales each by the float constant at RVA `0x1B5BDC8`
+(`1/255`); the sixth entry is not active in that calculation. The default layer gets the per-vertex residual
+`(255 - sum(first five bytes))/255`. A vertex sum above 255 makes the local
+estimate unresolved; no byte-rounding correction is guessed.
+
+The backend interpolates all five painted weights and the default residual
+across the selected triangle, aggregates records that resolve to the same
+canonical diffuse path, then filters contributions below a `0.00001` floating
+point noise floor. Results sort by descending estimated weight. Tied results
+within that epsilon share the dominant marker. Expanded quadrant candidates
+remain separate from the local estimate and preserve record identity and source
+slot order; their presence does not imply a non-zero contribution.
+
+The local ranking is distinct from the engine-selected record. It estimates
+interpolated landscape paint weights, not guaranteed final shader dominance.
+Community Shaders' Extended Materials terrain code
+[`ProcessTerrainHeightWeights`](https://github.com/community-shaders/skyrim-community-shaders/blob/dev/features/Extended%20Materials/Shaders/ExtendedMaterials/ExtendedMaterialsTerrain.hlsli)
+reweights the vertex values using sampled heights. Its
+[`Lighting.hlsl` terrain path](https://github.com/community-shaders/skyrim-community-shaders/blob/dev/package/Shaders/Lighting.hlsl)
+normalizes terrain contributions and can borrow neighboring layers at seams.
+PBR, height blending, other shader replacements, and seam borrowing can change
+visual dominance. The overlay labels local weights as estimates and keeps the
+engine-selected diffuse path available separately.
 
 ## Evidence limits
 

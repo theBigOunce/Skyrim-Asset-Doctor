@@ -11,5 +11,6 @@ set(headers ${headers}
     src/ray_math.h
     src/terrain.h
     src/terrain_math.h
+    src/terrain_blend.h
     src/terrain_state.h
 )

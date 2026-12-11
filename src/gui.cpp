@@ -1,4 +1,5 @@
 #include "gui.h"
+#include <cctype>
 using namespace RE;
 void AssetDoctor::Interface::Draw()
 {
@@ -360,78 +361,71 @@ void AssetDoctor::Interface::DrawLabelTexturePath(TESObjectREFR* refr, NiAVObjec
 void AssetDoctor::Interface::DrawTerrainPanel(const TerrainSnapshot& snapshot)
 {
     const auto viewport = ImGui::GetMainViewport();
-    const float height = viewport->Size.y * 0.8f;
-    const ImVec2 anchor(viewport->Pos.x + viewport->Size.x * 0.5f + 12.0f,
-                        viewport->Pos.y + (viewport->Size.y - height) * 0.5f);
-    const float width = std::max(80.0f, std::min(620.0f, viewport->Pos.x + viewport->Size.x - anchor.x - 8.0f));
-    ImGui::SetCursorScreenPos(anchor);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.78f));
-    ImGui::BeginChild("##TerrainInspection", ImVec2(width, height), true);
-    const std::size_t totalPages = snapshot.layers.size() + 1;
-    const std::size_t page = static_cast<std::size_t>(terrain_layer_page.load(std::memory_order_relaxed)) % totalPages;
-    std::string title = "Engine-selected landscape texture";
-    if (page > 0) {
-        const auto& candidate = snapshot.layers[page - 1];
-        title = candidate.isDefault
-            ? std::format("Quadrant default layer (candidate {} of {})", page, snapshot.layers.size())
-            : std::format("Painted layer slot {} (candidate {} of {})", candidate.sourceLayerIndex, page, snapshot.layers.size());
-    }
-    ImGui::TextUnformatted(title.c_str());
-    const std::string identity = std::format("Worldspace {} [{:08X}]  Cell [{}, {}] [{:08X}]  LAND [{:08X}]  Quadrant {}",
-        snapshot.worldspaceName.empty() ? "(unknown)" : snapshot.worldspaceName,
-        snapshot.worldspaceFormId, snapshot.cellX, snapshot.cellY, snapshot.cellFormId, snapshot.landFormId,
-        snapshot.quadrant >= 0 ? std::to_string(snapshot.quadrant) : std::string("unknown"));
-    ImGui::TextWrapped("%s", identity.c_str());
-    ImGui::Text("Engine-selected LTEX: [%08X] %s", snapshot.selected.ltexFormId,
-        snapshot.selected.ltexEditorId.empty() ? "" : snapshot.selected.ltexEditorId.c_str());
-    ImGui::Text("F5 cycles layers by default (%zu/%zu)", page + 1, totalPages);
-
-    const auto drawLayer = [&](const char* heading, const TerrainLayer& layer) {
-        ImGui::TextUnformatted(heading);
-        if (layer.ltexFormId == 0) {
-            ImGui::TextUnformatted("No landscape texture record");
-            return;
-        }
-        const auto record = std::format("LTEX [{:08X}] {}  TXST [{:08X}] {}",
-            layer.ltexFormId, layer.ltexEditorId.empty() ? "" : layer.ltexEditorId,
-            layer.txstFormId, layer.txstEditorId.empty() ? "" : layer.txstEditorId);
-        ImGui::TextWrapped("%s", record.c_str());
-        const auto slot = static_cast<std::size_t>(std::clamp(texture_slot_index, 0, 7));
-        const auto& path = layer.paths[slot];
-        static constexpr const char* slotNames[] = {"Diffuse", "Normal / gloss", "Environment mask / subsurface tint", "Glow / detail", "Height", "Environment", "Multilayer", "Backlight mask / specular"};
-        const char* status = layer.txstFormId == 0 ? "No texture set" : "Empty optional slot";
-        ImVec4 color(0.85f, 0.85f, 0.85f, 1.0f);
-        switch (path.status) {
-        case TerrainResourceStatus::Loose: status = "Loose"; color = Settings::GetLooseAssetTextColor(); break;
-        case TerrainResourceStatus::Archive: status = "Archive"; color = Settings::GetArchiveAssetTextColor(); break;
-        case TerrainResourceStatus::Missing: status = "Missing"; color = Settings::GetMissingAssetTextColor(); break;
-        case TerrainResourceStatus::Invalid: status = "Invalid path"; color = Settings::GetMissingAssetTextColor(); break;
-        case TerrainResourceStatus::Empty: if (layer.txstFormId != 0) { status = "Empty optional slot"; } break;
-        }
-        const std::string pathText = std::format("{}: {} — {}", slotNames[slot], path.path.empty() ? "(empty)" : path.path, status);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width - 24.0f);
-        ImGui::TextColored(color, "%s", pathText.c_str());
-        ImGui::PopTextWrapPos();
-        if (!layer.ltexOrigin.empty() || !layer.txstOrigin.empty()) {
-            const auto origins = std::format("Record origins: LTEX {} | TXST {}",
-                layer.ltexOrigin.empty() ? "(unknown)" : layer.ltexOrigin,
-                layer.txstOrigin.empty() ? "(unknown)" : layer.txstOrigin);
-            ImGui::TextWrapped("%s", origins.c_str());
-        }
+    struct Row
+    {
+        std::string text;
+        ImVec4 color;
+        ImVec2 size;
     };
-
-    if (page == 0) {
-        drawLayer("Selected texture", snapshot.selected);
+    std::vector<Row> rows;
+    const auto statusColor = [](TerrainResourceStatus status) {
+        switch (status) {
+        case TerrainResourceStatus::Loose: return Settings::GetLooseAssetTextColor();
+        case TerrainResourceStatus::Archive: return Settings::GetArchiveAssetTextColor();
+        case TerrainResourceStatus::Missing:
+        case TerrainResourceStatus::Invalid: return Settings::GetMissingAssetTextColor();
+        case TerrainResourceStatus::Empty: return ImVec4(0.92f, 0.92f, 0.92f, 1.0f);
+        }
+        return ImVec4(0.92f, 0.92f, 0.92f, 1.0f);
+    };
+    if (snapshot.contributionsValid) {
+        for (const auto& contribution : snapshot.contributions) {
+            if (contribution.diffusePath.empty() || !std::isfinite(contribution.weight) || contribution.weight <= 0.0f) { continue; }
+            const auto percent = contribution.weight * 100.0f;
+            const std::string estimate = percent < 0.1f ? "<0.1%" : (percent < 10.0f ? std::format("{:.1f}%", percent) : std::format("{:.0f}%", percent));
+            rows.push_back({ std::format("{}~{} {}", contribution.isDominant ? "* " : "", estimate,
+                contribution.diffusePath), statusColor(contribution.status), {} });
+        }
     } else {
-        const auto& candidate = snapshot.layers[page - 1];
-        drawLayer(candidate.isDefault ? "Quadrant default texture record" : "Painted layer texture record", candidate);
+        std::unordered_set<std::string> seenPaths;
+        const auto addDiffuse = [&](const TerrainLayer& layer, const char* prefix) {
+            const auto& diffuse = layer.paths[0];
+            if (diffuse.path.empty()) { return; }
+            std::string key(diffuse.path);
+            std::replace(key.begin(), key.end(), '/', '\\');
+            std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!seenPaths.emplace(std::move(key)).second) { return; }
+            rows.push_back({ std::format("{}: {}", prefix, diffuse.path), statusColor(diffuse.status), {} });
+        };
+
+        addDiffuse(snapshot.selected, "Selected");
+        if (terrain_show_candidates.load(std::memory_order_relaxed)) {
+            for (const auto& layer : snapshot.layers) { addDiffuse(layer, "Candidate"); }
+        }
     }
-    if (!snapshot.message.empty()) {
-        ImGui::Separator();
-        ImGui::TextWrapped("%s", snapshot.message.c_str());
+    if (rows.empty()) {
+        rows.push_back({ snapshot.contributionsValid ? "No diffuse contributors reported" : "Selected diffuse texture unavailable", ImVec4(0.92f, 0.92f, 0.92f, 1.0f), {} });
     }
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
+
+    const ImVec2 center(viewport->Pos.x + viewport->Size.x * 0.5f, viewport->Pos.y + viewport->Size.y * 0.5f);
+    const float x = std::min(center.x + 16.0f, viewport->Pos.x + viewport->Size.x - 280.0f);
+    const float maxWidth = std::max(120.0f, viewport->Pos.x + viewport->Size.x - x - 8.0f);
+    float totalHeight = 0.0f;
+    for (auto& row : rows) {
+        row.size = ImGui::CalcTextSize(row.text.c_str(), nullptr, false, maxWidth - 8.0f);
+        totalHeight += row.size.y + 3.0f;
+    }
+    float y = center.y - totalHeight * 0.5f;
+    y = std::clamp(y, viewport->Pos.y + 6.0f, std::max(viewport->Pos.y + 6.0f, viewport->Pos.y + viewport->Size.y - totalHeight - 6.0f));
+    for (const auto& row : rows) {
+        const ImVec2 pos(x, y);
+        ImGui::SetCursorScreenPos(pos);
+        ImGui::GetWindowDrawList()->AddRectFilled(pos - ImVec2(4.0f, 2.0f), pos + ImVec2(std::min(maxWidth, row.size.x + 8.0f), row.size.y + 2.0f), ImColor(0.0f, 0.0f, 0.0f, 0.68f));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + maxWidth - 8.0f);
+        ImGui::TextColored(row.color, "%s", row.text.c_str());
+        ImGui::PopTextWrapPos();
+        y += row.size.y + 3.0f;
+    }
 }
 
 
@@ -454,7 +448,7 @@ void AssetDoctor::Interface::DrawLabels()
     if (terrain_ui_suspended) { TerrainInspection::Reset(); terrain_ui_suspended = false; }
     if (label_mode == LabelMode::TexturePaths && Settings::IsTerrainEnabled()) {
         TerrainInspection::Request(std::clamp(raycast_distance, 64.0f, 8192.0f),
-            Settings::GetTerrainIntervalSeconds(), Settings::IsTerrainExpanded());
+            Settings::GetTerrainIntervalSeconds(), terrain_show_candidates.load(std::memory_order_relaxed));
         const auto terrain = TerrainInspection::GetSnapshot();
         if (terrain && terrain->status == TerrainStatus::Ready) {
             DrawTerrainPanel(*terrain);

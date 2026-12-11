@@ -25,6 +25,7 @@ namespace AssetDoctor
             world_to_cam_matrix = RELOCATION_ID(519579, 406126).address(); // 2F4C910, 2FE75F0
             view_port = (RE::NiRect<float> *)RELOCATION_ID(519618, 406160).address();
             raycast_distance = Settings::GetTargetRaycastDistance();
+            terrain_show_candidates.store(Settings::IsTerrainExpanded());
         }
 
         static void Reload()
@@ -51,18 +52,18 @@ namespace AssetDoctor
         static void QueueReset()
         {
             reset_queued.store(true);
-            terrain_layer_page.store(0);
+            terrain_show_candidates.store(Settings::IsTerrainExpanded());
         }
 
         static bool IsEnabled() { return enabled; }
 
-        static void SetEnabled(bool a_enable) { enabled.store(a_enable); if (!a_enable) { TerrainInspection::Reset(); terrain_layer_page.store(0); } }
+        static void SetEnabled(bool a_enable) { enabled.store(a_enable); if (!a_enable) { TerrainInspection::Reset(); terrain_show_candidates.store(false); } }
 
-        static void SetLabelEnabled(bool a_enable) { label_enabled.store(a_enable); if (!a_enable) { TerrainInspection::Reset(); terrain_layer_page.store(0); } }
+        static void SetLabelEnabled(bool a_enable) { label_enabled.store(a_enable); if (!a_enable) { TerrainInspection::Reset(); terrain_show_candidates.store(false); } }
 
-        static void Toggle() { const bool value = !enabled.load(); enabled.store(value); if (!value) { TerrainInspection::Reset(); terrain_layer_page.store(0); } }
+        static void Toggle() { const bool value = !enabled.load(); enabled.store(value); if (!value) { TerrainInspection::Reset(); terrain_show_candidates.store(false); } }
 
-        static void ToggleLabels() { const bool value = !label_enabled.load(); label_enabled.store(value); if (!value) { TerrainInspection::Reset(); terrain_layer_page.store(0); } }
+        static void ToggleLabels() { const bool value = !label_enabled.load(); label_enabled.store(value); if (!value) { TerrainInspection::Reset(); terrain_show_candidates.store(false); } }
 
         static void CycleLabelTextureSlot() 
         { 
@@ -70,9 +71,10 @@ namespace AssetDoctor
             texture_slot_index = texture_slot_index > 7 ? 0 : texture_slot_index;
         }
 
-        static void CycleTerrainLayer()
+        static void ToggleTerrainCandidates()
         {
-            terrain_layer_page.fetch_add(1, std::memory_order_relaxed);
+            terrain_show_candidates.store(!terrain_show_candidates.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            TerrainInspection::Reset();
         }
 
         static void CycleLabelMeshCountMode()
@@ -91,7 +93,7 @@ namespace AssetDoctor
             label_mode_index = label_mode_index >= static_cast<int>(LabelMode::Total) ? 0 : label_mode_index;
             label_mode = static_cast<LabelMode>(label_mode_index);
             TerrainInspection::Reset();
-            terrain_layer_page.store(0);
+            terrain_show_candidates.store(false);
         }
 
         static void CycleLabelType()
@@ -170,7 +172,7 @@ namespace AssetDoctor
 
 
         static inline int texture_slot_index = 0; 
-        static inline std::atomic<std::uint32_t> terrain_layer_page = 0;
+        static inline std::atomic<bool> terrain_show_candidates = false;
 
         static inline LabelMode label_mode = LabelMode::TexturePaths;
         static inline MeshCountMode mesh_count_mode = MeshCountMode::Triangles;

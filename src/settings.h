@@ -38,7 +38,7 @@ namespace AssetDoctor
         struct TerrainConfig
         {
             bool enabled = true;
-            bool expanded = true;
+            bool expanded = false;
             float interval_seconds = 0.1f;
         };
         struct LogDisplayConfig

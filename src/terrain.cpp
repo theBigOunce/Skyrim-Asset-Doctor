@@ -2,6 +2,7 @@
 
 #include "terrain.h"
 #include "raycast.h"
+#include "terrain_blend.h"
 #include "terrain_math.h"
 #include "terrain_state.h"
 
@@ -47,10 +48,9 @@ namespace AssetDoctor
 		std::string NormalizePath(std::string path)
 		{
 			if (path.empty() || path.size() > kMaxPathLength || path[0] == '\b') { return {}; }
-			std::replace(path.begin(), path.end(), '/', '\\');
-			std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 			if (path.find(':') != std::string::npos || path.find("..") != std::string::npos) { return {}; }
-			if (path.compare(0, 8, "textures\\") != 0) { path.insert(0, "textures\\"); }
+			path = TerrainBlend::PathKey(std::move(path));
+			if (path.size() > kMaxPathLength) { return {}; }
 			return path;
 		}
 
@@ -78,6 +78,24 @@ namespace AssetDoctor
 			return result;
 		}
 
+		TerrainPath CopyTexturePath(const char* raw)
+		{
+			TerrainPath path;
+			if (raw && raw[0] != '\0' && strnlen_s(raw, kMaxPathLength + 1) > kMaxPathLength) {
+				path.status = TerrainResourceStatus::Invalid;
+			} else {
+				path.path = CopyBounded(raw, kMaxPathLength);
+				path.status = ValidatePath(path.path);
+			}
+			return path;
+		}
+
+		TerrainPath CopyDiffusePath(RE::BGSTextureSet* textureSet)
+		{
+			if (!textureSet) { return { {}, TerrainResourceStatus::Empty }; }
+			return CopyTexturePath(textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse));
+		}
+
 		TerrainLayer CopyLayer(RE::TESLandTexture* ltex)
 		{
 			TerrainLayer out;
@@ -92,15 +110,60 @@ namespace AssetDoctor
 			out.txstOrigin = FormOrigin(txst);
 			for (std::size_t i = 0; i < out.paths.size(); ++i) {
 				const char* raw = txst->GetTexturePath(static_cast<RE::BSTextureSet::Texture>(i));
-				auto& slot = out.paths[i];
-				if (raw && raw[0] != '\0' && strnlen_s(raw, kMaxPathLength + 1) > kMaxPathLength) {
-					slot.status = TerrainResourceStatus::Invalid;
-				} else {
-					slot.path = CopyBounded(raw, kMaxPathLength);
-					slot.status = ValidatePath(slot.path);
-				}
+				out.paths[i] = CopyTexturePath(raw);
 			}
 			return out;
+		}
+
+		bool BuildContributions(RE::TESObjectLAND::LoadedLandData* loadedData, std::size_t quadrant,
+			const TerrainBlend::TriangleSample& triangle, const TerrainLayer& selected, TerrainSnapshot& out)
+		{
+			std::array<TerrainBlend::VertexBytes, 3> vertexWeights{};
+			for (std::size_t vertex = 0; vertex < vertexWeights.size(); ++vertex) {
+				const auto vertexIndex = static_cast<std::size_t>(triangle.vertexIndices[vertex]);
+				for (std::size_t layer = 0; layer < TerrainBlend::kPaintedLayerCount; ++layer) {
+					// The record declares int8_t, but selection reads these bytes unsigned.
+					vertexWeights[vertex][layer] = static_cast<std::uint8_t>(loadedData->percents[quadrant][vertexIndex][layer]);
+				}
+			}
+			TerrainBlend::SampledWeights weights{};
+			if (!TerrainBlend::InterpolateWeights(vertexWeights, triangle.barycentric, weights)) {
+				out.contributionsMessage = "Estimated weights are unresolved because a vertex sum exceeds 255.";
+				return false;
+			}
+
+			std::vector<TerrainBlend::DiffuseInput> inputs;
+			inputs.reserve(TerrainBlend::kPaintedLayerCount + 1);
+			const auto selectedDiffuse = TerrainBlend::PathKey(selected.paths[static_cast<std::size_t>(RE::BSTextureSet::Texture::kDiffuse)].path);
+			const auto addRecord = [&](RE::TESLandTexture* record, float weight) -> bool {
+				if (weight <= 0.0f) { return true; }
+				if (!record || !record->textureSet) {
+					out.contributionsMessage = "Estimated weights are unresolved because a contributing LAND layer has no LTEX/TXST record.";
+					return false;
+				}
+				auto diffuse = CopyDiffusePath(record->textureSet);
+				if (diffuse.path.empty() || diffuse.status == TerrainResourceStatus::Invalid) {
+					out.contributionsMessage = "Estimated weights are unresolved because a contributing layer has no valid diffuse path.";
+					return false;
+				}
+				const auto pathKey = TerrainBlend::PathKey(diffuse.path);
+				inputs.push_back({ diffuse.path, weight, diffuse.status, record->GetFormID(), pathKey == selectedDiffuse });
+				return true;
+			};
+
+			for (std::size_t layer = 0; layer < TerrainBlend::kPaintedLayerCount; ++layer) {
+				if (!addRecord(loadedData->quadTextures[quadrant][layer], weights[layer])) { return false; }
+			}
+			if (!addRecord(loadedData->defQuadTextures[quadrant], weights[TerrainBlend::kPaintedLayerCount])) { return false; }
+
+			out.contributions = TerrainBlend::AggregateDiffusePaths(inputs, TerrainBlend::kContributionNoiseEpsilon);
+			if (out.contributions.empty()) {
+				out.contributionsMessage = "Estimated weights are unresolved because no drawable diffuse contributions remain.";
+				return false;
+			}
+			out.contributionsValid = true;
+			out.contributionsMessage = "Estimated local painted weights. Shaders may alter visual blending.";
+			return true;
 		}
 
 		TerrainSnapshot BaseSnapshot(TerrainStatus status, std::string message, bool expanded)
@@ -185,6 +248,22 @@ namespace AssetDoctor
 						const float originX = static_cast<float>(out.cellX) * 4096.0f;
 						const float originY = static_cast<float>(out.cellY) * 4096.0f;
 						out.quadrant = TerrainMath::QuadrantFromCellLocal(hit.position.x - originX, hit.position.y - originY);
+						if (out.quadrant >= 0) {
+							const auto qx = out.quadrant % 2;
+							const auto qy = out.quadrant / 2;
+							const auto quadLocalX = hit.position.x - originX - static_cast<float>(qx) * TerrainBlend::kQuadrantSize;
+							const auto quadLocalY = hit.position.y - originY - static_cast<float>(qy) * TerrainBlend::kQuadrantSize;
+							TerrainBlend::TriangleSample triangle;
+							if (TerrainBlend::LocateTriangle(quadLocalX, quadLocalY, triangle)) {
+								BuildContributions(land->loadedData, static_cast<std::size_t>(out.quadrant), triangle, out.selected, out);
+							} else {
+								out.contributionsMessage = "Estimated weights unavailable at this quadrant edge; showing the selected texture.";
+							}
+						} else {
+							out.contributionsMessage = "Estimated weights unavailable outside the resolved cell bounds.";
+						}
+					} else {
+						out.contributionsMessage = "Estimated weights unavailable because cell coordinates are missing.";
 					}
 					if (out.quadrant >= 0 && expanded) {
 						const auto q = static_cast<std::size_t>(out.quadrant);
@@ -193,15 +272,15 @@ namespace AssetDoctor
 							layer.isDefault = true;
 							out.layers.push_back(std::move(layer));
 						}
-						for (std::size_t layerIndex = 0; layerIndex < 6; ++layerIndex) {
+						for (std::size_t layerIndex = 0; layerIndex < TerrainBlend::kPaintedLayerCount; ++layerIndex) {
 							auto* layerRecord = land->loadedData->quadTextures[q][layerIndex];
-							if (layerRecord && out.layers.size() < 7) {
+							if (layerRecord && out.layers.size() < TerrainBlend::kPaintedLayerCount + 1) {
 								auto layer = CopyLayer(layerRecord);
 								layer.sourceLayerIndex = static_cast<int>(layerIndex);
 								out.layers.push_back(std::move(layer));
 							}
 						}
-						out.message += " Candidate layers for this quadrant; no contribution weights are shown.";
+						out.message += " Expanded view includes quadrant candidate layers.";
 					} else if (out.quadrant < 0) {
 						out.message += " Hit position falls outside the resolved cell bounds.";
 					}

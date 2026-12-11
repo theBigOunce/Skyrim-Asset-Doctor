@@ -47,6 +47,16 @@ namespace AssetDoctor
 		std::array<TerrainPath, 8> paths{};
 	};
 
+	struct TerrainContribution
+	{
+		std::string diffusePath;
+		float weight{};
+		bool isDominant{};
+		bool includesEngineSelected{};
+		TerrainResourceStatus status{ TerrainResourceStatus::Empty };
+		std::vector<std::uint32_t> ltexFormIds;
+	};
+
 	struct TerrainSnapshot
 	{
 		TerrainStatus status{ TerrainStatus::Idle };
@@ -60,6 +70,9 @@ namespace AssetDoctor
 		int quadrant{ -1 };
 		TerrainLayer selected;
 		std::vector<TerrainLayer> layers;
+		bool contributionsValid{};
+		std::string contributionsMessage;
+		std::vector<TerrainContribution> contributions;
 		bool expanded{};
 	};
 

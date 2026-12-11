@@ -1,17 +1,20 @@
 # Terrain texture identification and display: implementation plan
 
-Status: stages 1 and 2 implemented in the terrain-texture-scanning source tree; Release DLL build and offline checks passed; runtime validation remains pending. See [terrain build validation](terrain-build-validation.md).
+Status: stages 1 and 2 implemented; stage 3 local painted-weight estimates are experimental in 1.2.1. Release build and offline checks passed; runtime validation remains pending. Exact shader/GPU pixel dominance is deferred. See [terrain build validation](terrain-build-validation.md).
 
 Prepared: 2026-12-11.
 
-Implementation status (2026-12-11): terrain inspection now resolves the
-engine-selected LTEX/TXST texture and lists default/painted quadrant records as
-candidates, with copied resource statuses and a bounded asynchronous request
-lifecycle. F5 pages through the selected record and candidate layers. The
-Release DLL build passed, as did the standalone ray, terrain math, and terrain
-request-state tests with assertions active. No in-game terrain validation has
-been performed. Exact blend weights and rendering-resource inspection remain
-deferred; candidate records are not claims about per-pixel contribution.
+Implementation status (2026-12-11): terrain inspection resolves the
+engine-selected LTEX/TXST texture, lists default/painted quadrant records as
+candidates, and computes experimental local painted-weight estimates for
+diffuse paths. Equal paths are aggregated; the compact overlay marks the top
+estimate with `*` and percentages with `~`. F5 toggles candidate paths only
+when estimates cannot be resolved; F3 remains for regular mesh texture slots.
+The Release 1.2.1 DLL build and all four standalone tests passed with
+assertions active. No game launch or terrain runtime validation has been
+performed. The estimate is not an exact final-pixel or GPU measurement: shader
+behavior such as PBR height blending can change visible dominance. Runtime
+acceptance for stage 3 remains pending.
 
 ## Goal
 
