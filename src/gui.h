@@ -11,6 +11,7 @@
 #include "validator.h"
 #include "util.h"
 #include "settings.h"
+#include "terrain.h"
 namespace AssetDoctor
 {
     class Interface
@@ -18,6 +19,7 @@ namespace AssetDoctor
         public:
 
         static inline std::atomic reset_queued { false };
+        static inline bool terrain_ui_suspended = false;
         static void Load()
         {
             world_to_cam_matrix = RELOCATION_ID(519579, 406126).address(); // 2F4C910, 2FE75F0
@@ -49,22 +51,28 @@ namespace AssetDoctor
         static void QueueReset()
         {
             reset_queued.store(true);
+            terrain_layer_page.store(0);
         }
 
         static bool IsEnabled() { return enabled; }
 
-        static void SetEnabled(bool a_enable) { enabled.store(a_enable); }
+        static void SetEnabled(bool a_enable) { enabled.store(a_enable); if (!a_enable) { TerrainInspection::Reset(); terrain_layer_page.store(0); } }
 
-        static void SetLabelEnabled(bool a_enable) { label_enabled.store(a_enable); }
+        static void SetLabelEnabled(bool a_enable) { label_enabled.store(a_enable); if (!a_enable) { TerrainInspection::Reset(); terrain_layer_page.store(0); } }
 
-        static void Toggle() { enabled.store(!enabled); }
+        static void Toggle() { const bool value = !enabled.load(); enabled.store(value); if (!value) { TerrainInspection::Reset(); terrain_layer_page.store(0); } }
 
-        static void ToggleLabels() { label_enabled.store(!label_enabled); }
+        static void ToggleLabels() { const bool value = !label_enabled.load(); label_enabled.store(value); if (!value) { TerrainInspection::Reset(); terrain_layer_page.store(0); } }
 
         static void CycleLabelTextureSlot() 
         { 
             texture_slot_index += 1;
             texture_slot_index = texture_slot_index > 7 ? 0 : texture_slot_index;
+        }
+
+        static void CycleTerrainLayer()
+        {
+            terrain_layer_page.fetch_add(1, std::memory_order_relaxed);
         }
 
         static void CycleLabelMeshCountMode()
@@ -82,6 +90,8 @@ namespace AssetDoctor
             label_mode_index += 1;
             label_mode_index = label_mode_index >= static_cast<int>(LabelMode::Total) ? 0 : label_mode_index;
             label_mode = static_cast<LabelMode>(label_mode_index);
+            TerrainInspection::Reset();
+            terrain_layer_page.store(0);
         }
 
         static void CycleLabelType()
@@ -144,6 +154,7 @@ namespace AssetDoctor
         static void DrawLabelMeshCount(NiAVObject* mesh);
         static void DrawLabelTexturePath(TESObjectREFR* refr);
         static void DrawLabelTexturePath(TESObjectREFR* refr, NiAVObject* mesh);
+        static void DrawTerrainPanel(const TerrainSnapshot& snapshot);
         static void DrawTextureCount(); 
         static void DrawMeshCount(); 
         static void DrawCounters(); 
@@ -159,6 +170,7 @@ namespace AssetDoctor
 
 
         static inline int texture_slot_index = 0; 
+        static inline std::atomic<std::uint32_t> terrain_layer_page = 0;
 
         static inline LabelMode label_mode = LabelMode::TexturePaths;
         static inline MeshCountMode mesh_count_mode = MeshCountMode::Triangles;

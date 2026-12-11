@@ -1,6 +1,8 @@
 #pragma once 
 #include "imgui_internal.h"
 #include "SimpleIni.h"
+#include <algorithm>
+#include <cmath>
 
 namespace AssetDoctor
 {
@@ -25,12 +27,19 @@ namespace AssetDoctor
             uint32_t toggle_labels; 
             uint32_t cycle_labels;
             uint32_t cycle_label_type; 
+            uint32_t cycle_terrain_layer;
         };
 
         struct TargetConfig
         {
             float raycast_distance = 2048.0f;
 
+        };
+        struct TerrainConfig
+        {
+            bool enabled = true;
+            bool expanded = true;
+            float interval_seconds = 0.1f;
         };
         struct LogDisplayConfig
         {
@@ -59,10 +68,15 @@ namespace AssetDoctor
                 return;
             }
             hot_key_options.cycle_label_type = (uint32_t)ini.GetLongValue("Hotkeys", "Cycle Label Sub-Type", 64);  
+            hot_key_options.cycle_terrain_layer = (uint32_t)ini.GetLongValue("Hotkeys", "Cycle Terrain Layer", 63);
             hot_key_options.cycle_labels = (uint32_t)ini.GetLongValue("Hotkeys", "Cycle Label Type", 65);
             hot_key_options.toggle_gui = (uint32_t)ini.GetLongValue("Hotkeys", "Toggle GUI", 66);     
             hot_key_options.toggle_labels = (uint32_t)ini.GetLongValue("Hotkeys", "Toggle Labels", 62); 
             target_options.raycast_distance = static_cast<float>(ini.GetDoubleValue("Targeting", "Raycast Distance", 2048.0f));
+            terrain_options.enabled = ini.GetBoolValue("Terrain", "Enabled", true);
+            terrain_options.expanded = ini.GetBoolValue("Terrain", "Expanded Layer List", true);
+            const double interval = ini.GetDoubleValue("Terrain", "Inspection Interval Seconds", 0.1);
+            terrain_options.interval_seconds = std::isfinite(interval) ? static_cast<float>(std::clamp(interval, 0.05, 1.0)) : 0.1f;
 
             log_display_options.missing_mesh_text_color = ColorFromHex(ini.GetLongValue("Log Interface", "Missing Mesh Text Color")); 
             log_display_options.missing_texture_text_color = ColorFromHex(ini.GetLongValue("Log Interface", "Missing Texture Text Color")); 
@@ -72,10 +86,14 @@ namespace AssetDoctor
             label_display_options.missing_color = ColorFromHex(ini.GetLongValue("Labels", "Missing Asset Text Color")); 
         }
         [[nodiscard]] static uint32_t GetCycleLabelTypeKeyCode() { return hot_key_options.cycle_label_type; }
+        [[nodiscard]] static uint32_t GetCycleTerrainLayerKeyCode() { return hot_key_options.cycle_terrain_layer; }
         [[nodiscard]] static uint32_t GetCycleLabelKeyCode() { return hot_key_options.cycle_labels; }
         [[nodiscard]] static uint32_t GetToggleGUICode() { return hot_key_options.toggle_gui; }
         [[nodiscard]] static uint32_t GetToggleLabelCode() { return hot_key_options.toggle_labels; }
         [[nodiscard]] static float GetTargetRaycastDistance() { return target_options.raycast_distance; }
+        [[nodiscard]] static bool IsTerrainEnabled() { return terrain_options.enabled; }
+        [[nodiscard]] static bool IsTerrainExpanded() { return terrain_options.expanded; }
+        [[nodiscard]] static float GetTerrainIntervalSeconds() { return terrain_options.interval_seconds; }
 
         [[nodiscard]] static ImVec4 GetMissingMeshTextColor() { return log_display_options.missing_mesh_text_color; }
         [[nodiscard]] static ImVec4 GetMissingTextureTextColor() { return log_display_options.missing_texture_text_color; }
@@ -86,6 +104,7 @@ namespace AssetDoctor
         private:
         static inline HotKeyConfig hot_key_options; 
         static inline TargetConfig target_options;
+        static inline TerrainConfig terrain_options;
         static inline LogDisplayConfig log_display_options; 
         static inline LabelDisplayConfig label_display_options; 
 

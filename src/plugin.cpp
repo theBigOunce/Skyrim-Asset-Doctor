@@ -21,12 +21,17 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
 	case SKSE::MessagingInterface::kPostLoad:
 		break;
 	case SKSE::MessagingInterface::kPreLoadGame:
+		AssetDoctor::TerrainInspection::Suspend();
 		AssetDoctor::Interface::QueueReset();
 		break;
 	case SKSE::MessagingInterface::kPostLoadGame:
+		AssetDoctor::TerrainInspection::Resume();
+		AssetDoctor::Interface::QueueReset();
         break;
 	case SKSE::MessagingInterface::kNewGame:
+		AssetDoctor::TerrainInspection::Suspend();
 		AssetDoctor::Interface::QueueReset();
+		AssetDoctor::TerrainInspection::Resume();
 		break;
 	}
 }

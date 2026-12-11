@@ -357,6 +357,84 @@ void AssetDoctor::Interface::DrawLabelTexturePath(TESObjectREFR* refr, NiAVObjec
 }
 
 
+void AssetDoctor::Interface::DrawTerrainPanel(const TerrainSnapshot& snapshot)
+{
+    const auto viewport = ImGui::GetMainViewport();
+    const float height = viewport->Size.y * 0.8f;
+    const ImVec2 anchor(viewport->Pos.x + viewport->Size.x * 0.5f + 12.0f,
+                        viewport->Pos.y + (viewport->Size.y - height) * 0.5f);
+    const float width = std::max(80.0f, std::min(620.0f, viewport->Pos.x + viewport->Size.x - anchor.x - 8.0f));
+    ImGui::SetCursorScreenPos(anchor);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.78f));
+    ImGui::BeginChild("##TerrainInspection", ImVec2(width, height), true);
+    const std::size_t totalPages = snapshot.layers.size() + 1;
+    const std::size_t page = static_cast<std::size_t>(terrain_layer_page.load(std::memory_order_relaxed)) % totalPages;
+    std::string title = "Engine-selected landscape texture";
+    if (page > 0) {
+        const auto& candidate = snapshot.layers[page - 1];
+        title = candidate.isDefault
+            ? std::format("Quadrant default layer (candidate {} of {})", page, snapshot.layers.size())
+            : std::format("Painted layer slot {} (candidate {} of {})", candidate.sourceLayerIndex, page, snapshot.layers.size());
+    }
+    ImGui::TextUnformatted(title.c_str());
+    const std::string identity = std::format("Worldspace {} [{:08X}]  Cell [{}, {}] [{:08X}]  LAND [{:08X}]  Quadrant {}",
+        snapshot.worldspaceName.empty() ? "(unknown)" : snapshot.worldspaceName,
+        snapshot.worldspaceFormId, snapshot.cellX, snapshot.cellY, snapshot.cellFormId, snapshot.landFormId,
+        snapshot.quadrant >= 0 ? std::to_string(snapshot.quadrant) : std::string("unknown"));
+    ImGui::TextWrapped("%s", identity.c_str());
+    ImGui::Text("Engine-selected LTEX: [%08X] %s", snapshot.selected.ltexFormId,
+        snapshot.selected.ltexEditorId.empty() ? "" : snapshot.selected.ltexEditorId.c_str());
+    ImGui::Text("F5 cycles layers by default (%zu/%zu)", page + 1, totalPages);
+
+    const auto drawLayer = [&](const char* heading, const TerrainLayer& layer) {
+        ImGui::TextUnformatted(heading);
+        if (layer.ltexFormId == 0) {
+            ImGui::TextUnformatted("No landscape texture record");
+            return;
+        }
+        const auto record = std::format("LTEX [{:08X}] {}  TXST [{:08X}] {}",
+            layer.ltexFormId, layer.ltexEditorId.empty() ? "" : layer.ltexEditorId,
+            layer.txstFormId, layer.txstEditorId.empty() ? "" : layer.txstEditorId);
+        ImGui::TextWrapped("%s", record.c_str());
+        const auto slot = static_cast<std::size_t>(std::clamp(texture_slot_index, 0, 7));
+        const auto& path = layer.paths[slot];
+        static constexpr const char* slotNames[] = {"Diffuse", "Normal / gloss", "Environment mask / subsurface tint", "Glow / detail", "Height", "Environment", "Multilayer", "Backlight mask / specular"};
+        const char* status = layer.txstFormId == 0 ? "No texture set" : "Empty optional slot";
+        ImVec4 color(0.85f, 0.85f, 0.85f, 1.0f);
+        switch (path.status) {
+        case TerrainResourceStatus::Loose: status = "Loose"; color = Settings::GetLooseAssetTextColor(); break;
+        case TerrainResourceStatus::Archive: status = "Archive"; color = Settings::GetArchiveAssetTextColor(); break;
+        case TerrainResourceStatus::Missing: status = "Missing"; color = Settings::GetMissingAssetTextColor(); break;
+        case TerrainResourceStatus::Invalid: status = "Invalid path"; color = Settings::GetMissingAssetTextColor(); break;
+        case TerrainResourceStatus::Empty: if (layer.txstFormId != 0) { status = "Empty optional slot"; } break;
+        }
+        const std::string pathText = std::format("{}: {} — {}", slotNames[slot], path.path.empty() ? "(empty)" : path.path, status);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width - 24.0f);
+        ImGui::TextColored(color, "%s", pathText.c_str());
+        ImGui::PopTextWrapPos();
+        if (!layer.ltexOrigin.empty() || !layer.txstOrigin.empty()) {
+            const auto origins = std::format("Record origins: LTEX {} | TXST {}",
+                layer.ltexOrigin.empty() ? "(unknown)" : layer.ltexOrigin,
+                layer.txstOrigin.empty() ? "(unknown)" : layer.txstOrigin);
+            ImGui::TextWrapped("%s", origins.c_str());
+        }
+    };
+
+    if (page == 0) {
+        drawLayer("Selected texture", snapshot.selected);
+    } else {
+        const auto& candidate = snapshot.layers[page - 1];
+        drawLayer(candidate.isDefault ? "Quadrant default texture record" : "Painted layer texture record", candidate);
+    }
+    if (!snapshot.message.empty()) {
+        ImGui::Separator();
+        ImGui::TextWrapped("%s", snapshot.message.c_str());
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+}
+
+
 
 void AssetDoctor::Interface::DrawLabels()
 {   
@@ -365,6 +443,40 @@ void AssetDoctor::Interface::DrawLabels()
     auto* ui = UI::GetSingleton();
     if (!pick_data || !world_to_cam_matrix || !view_port || !ui) { return; }
     label_count = 0;
+    bool terrainUnsupported = false;
+    const bool pausedMenu = ui->IsMenuOpen("Main Menu") || ui->IsMenuOpen("Loading Menu") ||
+        ui->IsMenuOpen("MapMenu") || ui->IsMenuOpen("Journal Menu") || ui->IsMenuOpen("InventoryMenu") ||
+        ui->IsMenuOpen("MagicMenu") || ui->IsMenuOpen("FavoritesMenu") || ui->IsMenuOpen("Console");
+    if (pausedMenu) {
+        if (!terrain_ui_suspended) { TerrainInspection::Reset(); terrain_ui_suspended = true; }
+        return;
+    }
+    if (terrain_ui_suspended) { TerrainInspection::Reset(); terrain_ui_suspended = false; }
+    if (label_mode == LabelMode::TexturePaths && Settings::IsTerrainEnabled()) {
+        TerrainInspection::Request(std::clamp(raycast_distance, 64.0f, 8192.0f),
+            Settings::GetTerrainIntervalSeconds(), Settings::IsTerrainExpanded());
+        const auto terrain = TerrainInspection::GetSnapshot();
+        if (terrain && terrain->status == TerrainStatus::Ready) {
+            DrawTerrainPanel(*terrain);
+            return;
+        }
+        if (terrain && terrain->status == TerrainStatus::UnknownHit && !pick_data->GetActiveTarget().get().get()) {
+            ImGui::SetCursorScreenPos(ImVec2(ImGui::GetMainViewport()->Pos.x + ImGui::GetMainViewport()->Size.x * 0.5f,
+                ImGui::GetMainViewport()->Pos.y + ImGui::GetMainViewport()->Size.y * 0.5f + 18.0f));
+            ImGui::TextUnformatted("Terrain inspection unavailable: hit could not be classified");
+            return;
+        }
+        if (terrain && (terrain->status == TerrainStatus::NoHit || terrain->status == TerrainStatus::Unavailable || terrain->status == TerrainStatus::Idle)) {
+            auto* target = pick_data->GetActiveTarget().get().get();
+            if (!target) {
+                ImGui::SetCursorScreenPos(ImVec2(ImGui::GetMainViewport()->Pos.x + ImGui::GetMainViewport()->Size.x * 0.5f,
+                    ImGui::GetMainViewport()->Pos.y + ImGui::GetMainViewport()->Size.y * 0.5f + 18.0f));
+                ImGui::TextWrapped("%s", terrain->message.empty() ? "Terrain inspection unavailable" : terrain->message.c_str());
+                return;
+            }
+        }
+        terrainUnsupported = terrain && terrain->status == TerrainStatus::UnsupportedRuntime;
+    }
     auto *pick_ref = pick_data->GetActiveTarget().get().get();
 
     if (!pick_ref)
@@ -373,7 +485,14 @@ void AssetDoctor::Interface::DrawLabels()
         float ray_dist;
         NiPoint3 hit_pos; 
         auto *mesh = CastMeshRayFromCamera(raycast_distance, &ray_dist, &hit_pos);
-        if (!mesh) { return; }
+        if (!mesh) {
+            if (terrainUnsupported) {
+                ImGui::SetCursorScreenPos(ImVec2(ImGui::GetMainViewport()->Pos.x + ImGui::GetMainViewport()->Size.x * 0.5f,
+                    ImGui::GetMainViewport()->Pos.y + ImGui::GetMainViewport()->Size.y * 0.5f + 18.0f));
+                ImGui::TextUnformatted("Terrain inspection unavailable on this runtime");
+            }
+            return;
+        }
         // DrawLabelTexture(mesh);
         DrawLabel(mesh);
         return;

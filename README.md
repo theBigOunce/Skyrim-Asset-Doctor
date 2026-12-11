@@ -1,6 +1,16 @@
 
 ### [Download with mod manager.](www.nexusmods.com/skyrimspecialedition/mods/123445)
 
+Terrain inspection targets the verified Skyrim 1.7.104 runtime and reports the
+engine-selected landscape texture plus candidate records for the hit quadrant.
+Press F5 to page through selected and candidate layers; F3 continues cycling
+texture slots. Exact per-pixel blend weights are not calculated. See
+[`docs/terrain-texture-usage.md`](docs/terrain-texture-usage.md) for controls,
+settings, and current limitations. This tree retains its CommonLibSSE-NG v11.0.0
+pin and is not a complete Nexus v2.0.0 port. This is a 1.2.0 feature preview;
+the fork's `main` remains the original upstream baseline, and the download link
+above does not point to a terrain-enabled package.
+
 # CommonLibSSE NG
 
 Because this uses [CommonLibSSE NG](https://github.com/alandtse/CommonLibSSE-NG), it supports Skyrim SE, AE, GOG, and VR.

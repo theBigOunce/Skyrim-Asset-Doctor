@@ -1,8 +1,17 @@
 # Terrain texture identification and display: implementation plan
 
-Status: planned; terrain inspection is not implemented by this document.
+Status: stages 1 and 2 implemented in the terrain-texture-scanning source tree; Release DLL build and offline checks passed; runtime validation remains pending. See [terrain build validation](terrain-build-validation.md).
 
 Prepared: 2026-12-11.
+
+Implementation status (2026-12-11): terrain inspection now resolves the
+engine-selected LTEX/TXST texture and lists default/painted quadrant records as
+candidates, with copied resource statuses and a bounded asynchronous request
+lifecycle. F5 pages through the selected record and candidate layers. The
+Release DLL build passed, as did the standalone ray, terrain math, and terrain
+request-state tests with assertions active. No in-game terrain validation has
+been performed. Exact blend weights and rendering-resource inspection remain
+deferred; candidate records are not claims about per-pixel contribution.
 
 ## Goal
 

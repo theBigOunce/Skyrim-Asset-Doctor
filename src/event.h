@@ -65,6 +65,7 @@ namespace AssetDoctor
             gui_hot_key = Settings::GetToggleGUICode();
             cycle_label_hot_key = Settings::GetCycleLabelKeyCode();
             cycle_label_type_hot_key = Settings::GetCycleLabelTypeKeyCode();
+            cycle_terrain_layer_hot_key = Settings::GetCycleTerrainLayerKeyCode();
         }
 
         void AssignLabelHotKey(uint32_t key_code) { cycle_label_hot_key = key_code; }
@@ -74,6 +75,7 @@ namespace AssetDoctor
 
     private:
         static inline uint32_t cycle_label_type_hot_key = 64;
+        static inline uint32_t cycle_terrain_layer_hot_key = 63;
         static inline uint32_t cycle_label_hot_key = 65;
         static inline uint32_t label_hot_key = 62; 
         static inline uint32_t gui_hot_key = 66;
